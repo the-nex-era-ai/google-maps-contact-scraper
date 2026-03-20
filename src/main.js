@@ -6,6 +6,7 @@ const DEFAULT_MAX_RESULTS = 50;
 const MAX_SCROLL_ATTEMPTS_WITHOUT_GROWTH = 8;
 const DETAIL_WAIT_MS = 1500;
 const WEBSITE_TIMEOUT_MS = 15000;
+const SEARCH_RESULTS_WAIT_MS = 7000;
 const EMAIL_REGEX = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
 const BLOCKED_EMAIL_PREFIXES = [
     'example@',
@@ -124,13 +125,36 @@ async function dismissConsentDialog(page) {
 }
 
 async function performSearch(page, searchQuery) {
+    const directSearchUrl = `https://www.google.com/maps/search/${encodeURIComponent(searchQuery)}`;
+    log.info('Navigating directly to Google Maps search URL.', { directSearchUrl });
+    await page.goto(directSearchUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await dismissConsentDialog(page);
+    await page.waitForLoadState('domcontentloaded', { timeout: 30000 }).catch(() => {});
+    await page.waitForTimeout(SEARCH_RESULTS_WAIT_MS);
+    await logSelectorPresence(page, 'after direct search navigation');
+    await page.screenshot({ path: 'debug.png' }).catch((error) => {
+        log.warning('Failed to save debug screenshot.', { error: error.message });
+    });
+
+    const hasResults = await hasVisibleSearchResults(page);
+    if (hasResults) {
+        return;
+    }
+
+    log.warning('Direct Maps search URL did not expose results, falling back to the search box.');
+    await navigateToGoogleMaps(page);
+
     const searchInput = page.locator('input#searchboxinput').first();
     await searchInput.waitFor({ state: 'visible', timeout: 30000 });
     await searchInput.fill(searchQuery);
     await page.keyboard.press('Enter');
 
     await page.waitForLoadState('domcontentloaded', { timeout: 30000 }).catch(() => {});
-    await page.waitForTimeout(3000);
+    await page.waitForTimeout(SEARCH_RESULTS_WAIT_MS);
+    await logSelectorPresence(page, 'after search box submit');
+    await page.screenshot({ path: 'debug.png' }).catch((error) => {
+        log.warning('Failed to save debug screenshot.', { error: error.message });
+    });
 }
 
 async function collectListingUrls(page, maxResults) {
@@ -139,13 +163,32 @@ async function collectListingUrls(page, maxResults) {
     const urls = new Set();
     let previousCount = 0;
     let stagnantScrolls = 0;
+    const selectors = [
+        'a[href*="/maps/place/"]',
+        'div[role="feed"] a',
+        '[data-result-index] a',
+    ];
 
     while (urls.size < maxResults && stagnantScrolls < MAX_SCROLL_ATTEMPTS_WITHOUT_GROWTH) {
-        const batch = await page.$$eval('a[href*="/maps/place/"]', (anchors) => {
-            return anchors
-                .map((anchor) => anchor.href)
-                .filter((href) => href.includes('/maps/place/'));
-        }).catch(() => []);
+        const selectorCounts = await getSelectorCounts(page, selectors);
+        log.info('Collecting listing URLs from results page.', {
+            currentUrlCount: urls.size,
+            selectorCounts,
+            pageUrl: page.url(),
+        });
+
+        const batches = await Promise.all(selectors.map(async (selector) => {
+            const hrefs = await page.$$eval(selector, (anchors) => {
+                return anchors
+                    .map((anchor) => anchor.href)
+                    .filter((href) => typeof href === 'string' && href.includes('/maps/place/'));
+            }).catch(() => []);
+
+            log.info('Selector extraction result.', { selector, foundUrls: hrefs.length });
+            return hrefs;
+        }));
+
+        const batch = batches.flat();
 
         for (const href of batch) {
             urls.add(sanitizeGoogleMapsUrl(href));
@@ -169,6 +212,7 @@ async function ensureResultsFeed(page) {
     const possibleFeeds = [
         'div[role="feed"]',
         'div[aria-label][role="feed"]',
+        '[data-result-index]',
     ];
 
     for (const selector of possibleFeeds) {
@@ -179,7 +223,7 @@ async function ensureResultsFeed(page) {
         }
     }
 
-    await page.waitForSelector('a[href*="/maps/place/"]', { timeout: 30000 });
+    await page.waitForSelector('a[href*="/maps/place/"], div[role="feed"] a, [data-result-index] a', { timeout: 30000 });
 }
 
 async function scrollResultsFeed(page) {
@@ -194,6 +238,37 @@ async function scrollResultsFeed(page) {
     }
 
     await page.waitForTimeout(1500);
+}
+
+async function hasVisibleSearchResults(page) {
+    const selectorCounts = await getSelectorCounts(page, [
+        'a[href*="/maps/place/"]',
+        'div[role="feed"] a',
+        '[data-result-index] a',
+    ]);
+    log.info('Search results visibility check.', { selectorCounts, pageUrl: page.url() });
+    return Object.values(selectorCounts).some((count) => count > 0);
+}
+
+async function logSelectorPresence(page, context) {
+    const selectorCounts = await getSelectorCounts(page, [
+        'input#searchboxinput',
+        'div[role="feed"]',
+        'a[href*="/maps/place/"]',
+        'div[role="feed"] a',
+        '[data-result-index] a',
+    ]);
+    log.info(`Selector presence ${context}.`, { selectorCounts, pageUrl: page.url() });
+}
+
+async function getSelectorCounts(page, selectors) {
+    const counts = {};
+
+    for (const selector of selectors) {
+        counts[selector] = await page.locator(selector).count().catch(() => 0);
+    }
+
+    return counts;
 }
 
 async function extractListingDetails(page, url) {
