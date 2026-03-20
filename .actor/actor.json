@@ -1,0 +1,13 @@
+{
+  "actorSpecification": 1,
+  "name": "google-maps-contact-scraper",
+  "title": "Google Maps Contact Scraper",
+  "description": "Searches Google Maps for businesses and extracts contact details including website emails.",
+  "version": "1.0",
+  "buildTag": "latest",
+  "meta": {
+    "templateId": "javascript-playwright"
+  },
+  "input": "./input_schema.json",
+  "dockerfile": "../Dockerfile"
+}

@@ -1,0 +1,25 @@
+{
+  "title": "Google Maps Contact Scraper Input",
+  "type": "object",
+  "schemaVersion": 1,
+  "properties": {
+    "searchQuery": {
+      "title": "Search query",
+      "type": "string",
+      "description": "Google Maps search query, for example: plumbers in Melbourne",
+      "editor": "textfield"
+    },
+    "maxResults": {
+      "title": "Maximum results",
+      "type": "integer",
+      "description": "Maximum number of business listings to extract.",
+      "editor": "number",
+      "minimum": 1,
+      "maximum": 500,
+      "default": 50
+    }
+  },
+  "required": [
+    "searchQuery"
+  ]
+}
